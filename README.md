@@ -10,9 +10,9 @@ and what needs testing on the laptop.
 - `./update-px13.py --build-only` builds without installing.
 - `./build-package 7.3.8 1` builds a specific release without installing.
 - Topgrade runs `update-px13.py` as the **PX13 kernel** custom command.
-  It builds and offers to install newer signed 7.3 point releases through
-  pacman. It does nothing when up to date. A failed patch or build stops the
-  update; a new kernel series requires a patch rebase. Topgrade's `co` build
+  It builds and installs newer signed 7.3 point releases through pacman
+  (with normal sudo authentication). It does nothing when up to date. A failed
+  patch or build stops the update; a new series requires a patch rebase. Topgrade's `co` build
   flags still apply to the AUR step; this project's build runs locally.
 
 The recipe verifies the release signature against the CachyOS signing

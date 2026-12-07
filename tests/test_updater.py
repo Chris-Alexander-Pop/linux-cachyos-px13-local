@@ -77,7 +77,7 @@ class UpdaterTests(unittest.TestCase):
         self.artifact = project / "artifacts/linux-cachyos-px13-local-7.3.8-1-x86_64.pkg.tar.zst"
         self.artifact.parent.mkdir()
         self.builder = [str(project / "build-package"), "7.3.8", "1"]
-        self.installer = ["sudo", "pacman", "-U", "--", str(self.artifact)]
+        self.installer = ["sudo", "pacman", "-U", "--noconfirm", "--", str(self.artifact)]
 
     def fetch(self, url):
         if url == updater.KERNEL_ORG:

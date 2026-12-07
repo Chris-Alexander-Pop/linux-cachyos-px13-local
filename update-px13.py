@@ -302,7 +302,7 @@ def run_update(*, check_only, build_only):
         return
     check_refind()
     check_boot_mount()
-    subprocess.run(["sudo", "pacman", "-U", "--", str(artifact)], check=True)
+    subprocess.run(["sudo", "pacman", "-U", "--noconfirm", "--", str(artifact)], check=True)
     check_installed_boot(release)
 
 
