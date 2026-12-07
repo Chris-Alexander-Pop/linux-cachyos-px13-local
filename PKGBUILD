@@ -10,7 +10,7 @@ url='https://github.com/CachyOS/linux'
 license=('GPL-2.0-only')
 depends=('coreutils' 'kmod' 'initramfs')
 makedepends=('bc' 'clang' 'cpio' 'gettext' 'libelf' 'lld' 'llvm' 'openssl'
-             'pahole' 'perl' 'python' 'rust' 'rust-bindgen' 'rust-src'
+             'pahole' 'patch' 'perl' 'python' 'rust' 'rust-bindgen' 'rust-src'
              'tar' 'xz' 'zstd')
 optdepends=('linux-firmware: device firmware' 'wireless-regdb: Wi-Fi regulatory data'
             'scx-scheds: sched_ext schedulers')
@@ -39,8 +39,11 @@ export KBUILD_BUILD_TIMESTAMP="$(date -Ru)"
 
 prepare() {
     cd "$_srcname"
-    git apply --check --whitespace=error-all ../px13.patch
-    git apply --whitespace=error-all ../px13.patch
+    # git apply from this nested work directory can silently skip paths
+    # relative to the surrounding packaging repository.
+    patch --dry-run --batch --forward --fuzz=0 -p1 < ../px13.patch
+    patch --batch --forward --fuzz=0 -p1 < ../px13.patch
+    grep -Fq 'SOC_ENUM("Channel Playback"' sound/soc/codecs/tas2783-sdw.c
     printf '%s\n' "-$pkgrel" > localversion.10-pkgrel
     printf '%s\n' "${pkgbase#linux}" > localversion.20-pkgname
     cp ../cachyos-7.3.config .config
