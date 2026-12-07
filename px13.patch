@@ -1,0 +1,682 @@
+Subject: [PATCH] CachyOS 7.3.8-1: ASUS ProArt PX13 hardware support
+Base: CachyOS/linux cachyos-7.3.8-1
+
+Rebase the linux-cachyos-px13 AUR patches for TAS2783 SoundWire/ALSA UCM,
+RT721 jack detection, Strix Halo VPE and xHCI resume, and AMD display DDC.
+
+Original authors and sources:
+  nealstar — TAS2783 codec and machine-driver patches (0001–0016);
+    https://github.com/CachyOS/linux-cachyos/issues/737#issuecomment-2832947040
+  distsystem <dev@dist.systems> — RT721 jack IRQ (0017), VPE DPM0 (0019),
+    and Strix Halo xHCI reset-on-resume (0020)
+  Dennis Thomsen — AMD display NULL DDC guard (0022);
+    https://ratatoskr.run/amd-gfx/2026/08/17487504
+  fecet — AUR packaging and integration
+
+Keep the base's TAS2783 port power sequencing, stale-cache invalidation,
+and synchronous TAS2783/RT721 recovery; omit the conflicting AUR 0012 and
+distsystem's 0018/0021. Keep the upstream stereo SoundWire channel mask.
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_vpe.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_vpe.c
+index 2b45010b7ebedd2e956dd304e88cf92483633eb9..0424771c6052d8df15057516ab61ddba81ce70e7 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_vpe.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_vpe.c
+@@ -331,7 +331,14 @@ static bool vpe_need_dpm0_at_power_down(struct amdgpu_device *adev)
+ {
+ 	switch (amdgpu_ip_version(adev, VPE_HWIP, 0)) {
+ 	case IP_VERSION(6, 1, 1):
+-		return adev->pm.fw_version < 0x0a640500;
++		/*
++		 * PX13 (Strix Halo) ships SMU PMFW 100.6.0 (pm.fw_version
++		 * 0x0a640600), >= upstream's 0x0a640500 gate, yet still wedges
++		 * the SMU on PowerDownVpe after resume - the firmware check
++		 * wrongly assumes >= 0x0a640500 is fixed. Force the DPM0 wait
++		 * on this VPE regardless of PMFW version.
++		 */
++		return true;
+ 	default:
+ 		return false;
+ 	}
+diff --git a/drivers/gpu/drm/amd/display/dc/gpio/gpio_service.c b/drivers/gpu/drm/amd/display/dc/gpio/gpio_service.c
+index 95f8b7c7d657a1de4525ff50fe96a08fa45e2a28..af66978590a8ee9e8f579efeb642cb609565a41e 100644
+--- a/drivers/gpu/drm/amd/display/dc/gpio/gpio_service.c
++++ b/drivers/gpu/drm/amd/display/dc/gpio/gpio_service.c
+@@ -577,6 +577,13 @@ enum gpio_result dal_ddc_open(
+ 		goto failure;
+ 	}
+ 
++	if (!ddc->pin_data->pin || !ddc->pin_clock->pin) {
++		BREAK_TO_DEBUGGER();
++		result = GPIO_RESULT_OPEN_FAILED;
++		dal_gpio_close(ddc->pin_clock);
++		goto failure;
++	}
++
+ 	/* DDC clock and data pins should belong
+ 	 * to the same DDC block id,
+ 	 * we use the data pin to set the pad mode. */
+diff --git a/drivers/usb/host/xhci-pci.c b/drivers/usb/host/xhci-pci.c
+index b407676808fca319a5e9c96e0a326a8b7b5bf2b6..c8e55d52feb252c4f590a63c4ce52440b723e152 100644
+--- a/drivers/usb/host/xhci-pci.c
++++ b/drivers/usb/host/xhci-pci.c
+@@ -329,6 +329,15 @@ static void xhci_pci_quirks(struct device *dev, struct xhci_hcd *xhci)
+ 		xhci->quirks |= XHCI_RESET_ON_RESUME;
+ 	}
+ 
++	/* AMD Strix Halo USB 3.1 xHCI (1022:1587) does not respond to the
++	 * Stop Endpoint command on s2idle resume; the controller comes back
++	 * in a bad state, the command times out and the host is declared
++	 * dead, stalling dpm_resume for ~10s. Reset the controller on resume
++	 * instead of restoring state (same fix as Raven2 0x15e5 above).
++	 */
++	if (pdev->vendor == PCI_VENDOR_ID_AMD && pdev->device == 0x1587)
++		xhci->quirks |= XHCI_RESET_ON_RESUME;
++
+ 	if (pdev->vendor == PCI_VENDOR_ID_AMD && pdev->device == 0x43f7)
+ 		xhci->quirks |= XHCI_DEFAULT_PM_RUNTIME_ALLOW;
+ 
+diff --git a/include/sound/soc_sdw_utils.h b/include/sound/soc_sdw_utils.h
+index 9fbb69b9052df43b25dc3e74504b69e70cff577c..c0f27cff0a2d0287a8257fbaf525241391d6024e 100644
+--- a/include/sound/soc_sdw_utils.h
++++ b/include/sound/soc_sdw_utils.h
+@@ -284,8 +284,6 @@ int asoc_sdw_ti_amp_init(struct snd_soc_card *card,
+ int asoc_sdw_ti_spk_rtd_init(struct snd_soc_pcm_runtime *rtd, struct snd_soc_dai *dai);
+ int asoc_sdw_ti_tac5xx2_spk_rtd_init(struct snd_soc_pcm_runtime *rtd,
+ 				     struct snd_soc_dai *dai);
+-int asoc_sdw_ti_amp_initial_settings(struct snd_soc_card *card,
+-				     const char *name_prefix);
+ int asoc_sdw_ti_dmic_rtd_init(struct snd_soc_pcm_runtime *rtd, struct snd_soc_dai *dai);
+ int asoc_sdw_ti_sdca_jack_rtd_init(struct snd_soc_pcm_runtime *rtd, struct snd_soc_dai *dai);
+ int asoc_sdw_es9356_rtd_init(struct snd_soc_pcm_runtime *rtd, struct snd_soc_dai *dai);
+diff --git a/sound/soc/codecs/rt721-sdca-sdw.c b/sound/soc/codecs/rt721-sdca-sdw.c
+index c65e4d1369c92e5dcd935f7a7d523108f601902f..ddd4a1c6017ff384401cc772337ac63d451ffb30 100644
+--- a/sound/soc/codecs/rt721-sdca-sdw.c
++++ b/sound/soc/codecs/rt721-sdca-sdw.c
+@@ -211,6 +211,8 @@ static int rt721_sdca_update_status(struct sdw_slave *slave,
+ 				SDW_SCP_SDCA_INTMASK_SDCA_0);
+ 			sdw_write_no_pm(rt721->slave, SDW_SCP_SDCA_INTMASK2,
+ 				SDW_SCP_SDCA_INTMASK_SDCA_8);
++			sdw_update_no_pm(rt721->slave, SDW_DP0_INTMASK,
++				SDW_DP0_SDCA_CASCADE, SDW_DP0_SDCA_CASCADE);
+ 		}
+ 	}
+ 
+@@ -235,7 +237,8 @@ static int rt721_sdca_read_prop(struct sdw_slave *slave)
+ 	struct sdw_dpn_prop *dpn;
+ 
+ 	sdw_slave_read_prop(slave);
+-	prop->scp_int1_mask = SDW_SCP_INT1_BUS_CLASH | SDW_SCP_INT1_PARITY;
++	prop->scp_int1_mask = SDW_SCP_INT1_BUS_CLASH | SDW_SCP_INT1_PARITY |
++			      SDW_SCP_INT1_IMPL_DEF | SDW_SCP_INT1_PORT0_3;
+ 	prop->quirks = SDW_SLAVE_QUIRKS_INVALID_INITIAL_PARITY;
+ 
+ 	prop->paging_support = true;
+@@ -293,6 +296,15 @@ static int rt721_sdca_read_prop(struct sdw_slave *slave)
+ 	/* Three data lanes are supported by rt721-sdca codec */
+ 	prop->lane_control_support = true;
+ 
++	if (!prop->dp0_prop) {
++		prop->dp0_prop = devm_kzalloc(&slave->dev,
++					      sizeof(*prop->dp0_prop), GFP_KERNEL);
++		if (!prop->dp0_prop)
++			return -ENOMEM;
++		prop->dp0_prop->simple_ch_prep_sm = true;
++		prop->dp0_prop->ch_prep_timeout = 10;
++	}
++
+ 	return 0;
+ }
+ 
+diff --git a/sound/soc/codecs/rt721-sdca.c b/sound/soc/codecs/rt721-sdca.c
+index 738644018fb9bd0cf7292eb91e62df7da6a4db7a..572320055cc25f9a3b1862319688735c8a69a746 100644
+--- a/sound/soc/codecs/rt721-sdca.c
++++ b/sound/soc/codecs/rt721-sdca.c
+@@ -297,6 +297,8 @@ static void rt721_sdca_jack_init(struct rt721_sdca_priv *rt721)
+ 			SDW_SCP_SDCA_INTMASK_SDCA_0);
+ 		sdw_write_no_pm(rt721->slave, SDW_SCP_SDCA_INTMASK2,
+ 			SDW_SCP_SDCA_INTMASK_SDCA_8);
++		sdw_update_no_pm(rt721->slave, SDW_DP0_INTMASK,
++			SDW_DP0_SDCA_CASCADE, SDW_DP0_SDCA_CASCADE);
+ 		dev_dbg(&rt721->slave->dev, "in %s enable\n", __func__);
+ 		rt_sdca_index_write(rt721->mbq_regmap, RT721_HDA_SDCA_FLOAT,
+ 			RT721_HDA_LEGACY_UAJ_CTL, 0x036E);
+diff --git a/sound/soc/codecs/tas2783-sdw.c b/sound/soc/codecs/tas2783-sdw.c
+index 7fcf8214bf343676d4cc6ffe3eaec4d30136afe7..3fe2cdfd1a90467347b7b4a07a4243c386301a44 100644
+--- a/sound/soc/codecs/tas2783-sdw.c
++++ b/sound/soc/codecs/tas2783-sdw.c
+@@ -80,7 +80,6 @@ struct calibration_data {
+ };
+ 
+ struct tas2783_prv {
+-	struct snd_soc_component *component;
+ 	struct calibration_data cali_data;
+ 	struct sdw_slave *sdw_peripheral;
+ 	struct sdca_function_data *sa_func_data;
+@@ -91,11 +90,7 @@ struct tas2783_prv {
+ 	struct mutex pde_lock;
+ 	struct regmap *regmap;
+ 	struct device *dev;
+-	struct class *class;
+-	struct attribute_group *cal_attr_groups;
+-	struct tm tm;
+ 	u8 rca_binaryname[64];
+-	u8 dev_name[32];
+ 	bool hw_init;
+ 	/* wq for firmware download */
+ 	wait_queue_head_t fw_wait;
+@@ -580,39 +575,41 @@ static const struct regmap_sdw_mbq_cfg tas2783_mbq_cfg = {
+ 	.mbq_size = tas2783_sdca_mbq_size,
+ };
+ 
+-static s32 tas2783_digital_getvol(struct snd_kcontrol *kcontrol,
+-				  struct snd_ctl_elem_value *ucontrol)
+-{
+-	return snd_soc_get_volsw(kcontrol, ucontrol);
+-}
+-
+-static s32 tas2783_digital_putvol(struct snd_kcontrol *kcontrol,
+-				  struct snd_ctl_elem_value *ucontrol)
+-{
+-	return snd_soc_put_volsw(kcontrol, ucontrol);
+-}
++static const unsigned int tas2783_ch_values[] = {
++	0, /* Off */
++	1, /* Left */
++	4, /* Right */
++};
+ 
+-static s32 tas2783_amp_getvol(struct snd_kcontrol *kcontrol,
+-			      struct snd_ctl_elem_value *ucontrol)
+-{
+-	return snd_soc_get_volsw(kcontrol, ucontrol);
+-}
++static const char * const tas2783_ch_select[] = {
++	"Off", "Left", "Right",
++};
+ 
+-static s32 tas2783_amp_putvol(struct snd_kcontrol *kcontrol,
+-			      struct snd_ctl_elem_value *ucontrol)
+-{
+-	return snd_soc_put_volsw(kcontrol, ucontrol);
+-}
++static SOC_VALUE_ENUM_SINGLE_DECL(tas2783_ch_enum,
++	SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, TAS2783_SDCA_ENT_PPU21,
++		     SDCA_CTL_UDMPU_CLUSTERINDEX, 0),
++	0, 0x7, tas2783_ch_select, tas2783_ch_values);
+ 
+ static const struct snd_kcontrol_new tas2783_snd_controls[] = {
+-	SOC_SINGLE_RANGE_EXT_TLV("Amp Volume", TAS2783_AMP_LEVEL,
+-				 1, 0, 20, 0, tas2783_amp_getvol,
+-				 tas2783_amp_putvol, tas2781_amp_tlv),
+-	SOC_SINGLE_RANGE_EXT_TLV("Speaker Volume", TAS2783_DVC_LVL,
+-				 0, 0, 200, 1, tas2783_digital_getvol,
+-				 tas2783_digital_putvol, tas2781_dvc_tlv),
++	SOC_SINGLE_RANGE_TLV("Amp Playback Volume", TAS2783_AMP_LEVEL,
++				 1, 0, 20, 0, tas2781_amp_tlv),
++	SOC_SINGLE_RANGE_TLV("Speaker Playback Volume", TAS2783_DVC_LVL,
++				 0, 0, 200, 1, tas2781_dvc_tlv),
++	SOC_ENUM("Channel Playback", tas2783_ch_enum),
+ };
+ 
++static const struct snd_kcontrol_new fu21_playback_switch =
++	SOC_DAPM_SINGLE_AUTODISABLE("Switch",
++		SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, TAS2783_SDCA_ENT_FU21,
++			     SDCA_CTL_FU_MUTE, SDCA_CHAN_REL_GENERIC_MONO),
++		0, 1, 1);
++
++static const struct snd_kcontrol_new fu23_playback_switch =
++	SOC_DAPM_SINGLE_AUTODISABLE("Switch",
++		SDW_SDCA_CTL(FUNC_NUM_SMART_AMP, TAS2783_SDCA_ENT_FU23,
++			     SDCA_CTL_FU_MUTE, SDCA_CHAN_REL_GENERIC_MONO),
++		0, 1, 1);
++
+ static s32 tas2783_validate_calibdata(struct tas2783_prv *tas_dev,
+ 				      u8 *data, u32 size)
+ {
+@@ -870,68 +867,40 @@ static inline s32 tas_clear_latch(struct tas2783_prv *priv)
+ 				  0x04, 0x04);
+ }
+ 
+-static s32 tas_fu21_event(struct snd_soc_dapm_widget *w,
+-			  struct snd_kcontrol *k, s32 event)
+-{
+-	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+-	struct tas2783_prv *tas_dev = snd_soc_component_get_drvdata(component);
+-	s32 mute;
+-
+-	switch (event) {
+-	case SND_SOC_DAPM_POST_PMU:
+-		mute = 0;
+-		break;
+-
+-	case SND_SOC_DAPM_PRE_PMD:
+-		mute = 1;
+-		break;
+-	}
+-
+-	return sdw_write_no_pm(tas_dev->sdw_peripheral,
+-			       SDW_SDCA_CTL(1, TAS2783_SDCA_ENT_FU21,
+-					    TAS2783_SDCA_CTL_FU_MUTE, 1), mute);
+-}
+-
+-static s32 tas_fu23_event(struct snd_soc_dapm_widget *w,
+-			  struct snd_kcontrol *k, s32 event)
+-{
+-	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+-	struct tas2783_prv *tas_dev = snd_soc_component_get_drvdata(component);
+-	s32 mute;
++static const struct snd_soc_dapm_widget tas_dapm_widgets[] = {
++	SND_SOC_DAPM_AIF_IN("ASI", "Playback", 0, SND_SOC_NOPM, 0, 0),
++	SND_SOC_DAPM_AIF_OUT("ASI OUT", "Capture", 0, SND_SOC_NOPM,
++			     0, 0),
+ 
+-	switch (event) {
+-	case SND_SOC_DAPM_POST_PMU:
+-		mute = 0;
+-		break;
++	/* Switches (FU21 = Speaker/DVC, FU23 = Amp/Mute) */
++	SND_SOC_DAPM_SWITCH("Speaker Playback", SND_SOC_NOPM, 0, 0, &fu21_playback_switch),
++	SND_SOC_DAPM_SWITCH("Amp Playback", SND_SOC_NOPM, 0, 0, &fu23_playback_switch),
+ 
+-	case SND_SOC_DAPM_PRE_PMD:
+-		mute = 1;
+-		break;
+-	}
++	SND_SOC_DAPM_DAC("FU21", NULL, SND_SOC_NOPM, 0, 0),
++	SND_SOC_DAPM_DAC("FU23", NULL, SND_SOC_NOPM, 0, 0),
+ 
+-	return sdw_write_no_pm(tas_dev->sdw_peripheral,
+-			       SDW_SDCA_CTL(1, TAS2783_SDCA_ENT_FU23,
+-					    TAS2783_SDCA_CTL_FU_MUTE, 1), mute);
+-}
++	SND_SOC_DAPM_PGA("I Sense", TAS2783_ISNS_CONF, 6, 0, NULL, 0),
++	SND_SOC_DAPM_PGA("V Sense", TAS2783_VSNS_CONF, 6, 0, NULL, 0),
++	SND_SOC_DAPM_SIGGEN("I Gen"),
++	SND_SOC_DAPM_SIGGEN("V Gen"),
+ 
+-static const struct snd_soc_dapm_widget tas_dapm_widgets[] = {
+-	SND_SOC_DAPM_AIF_IN("ASI", "ASI Playback", 0, SND_SOC_NOPM, 0, 0),
+-	SND_SOC_DAPM_AIF_OUT("ASI OUT", "ASI Capture", 0, SND_SOC_NOPM,
+-			     0, 0),
+-	SND_SOC_DAPM_DAC_E("FU21", NULL, SND_SOC_NOPM, 0, 0, tas_fu21_event,
+-			   SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
+-	SND_SOC_DAPM_DAC_E("FU23", NULL, SND_SOC_NOPM, 0, 0, tas_fu23_event,
+-			   SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
+ 	SND_SOC_DAPM_OUTPUT("SPK"),
+-	SND_SOC_DAPM_INPUT("DMIC"),
+ };
+ 
+ static const struct snd_soc_dapm_route tas_audio_map[] = {
+-	{"FU21", NULL, "ASI"},
++	{ "Speaker Playback", "Switch", "ASI" },
++	{ "Amp Playback", "Switch", "ASI" },
++
++	{"FU21", NULL, "Speaker Playback"},
++	{"FU23", NULL, "Amp Playback"},
++
+ 	{"SPK", NULL, "FU21"},
+-	{"FU23", NULL, "ASI"},
+ 	{"SPK", NULL, "FU23"},
+-	{"ASI OUT", NULL, "DMIC"},
++
++	{"I Sense", NULL, "I Gen"},
++	{"V Sense", NULL, "V Gen"},
++	{"ASI OUT", NULL, "I Sense"},
++	{"ASI OUT", NULL, "V Sense"},
+ };
+ 
+ static s32 tas_set_sdw_stream(struct snd_soc_dai *dai,
+@@ -1088,26 +1057,7 @@ static struct snd_soc_dai_driver tas_dai_driver[] = {
+ 	},
+ };
+ 
+-static s32 tas_component_probe(struct snd_soc_component *component)
+-{
+-	struct tas2783_prv *tas_dev =
+-		snd_soc_component_get_drvdata(component);
+-
+-	tas_dev->component = component;
+-
+-	return 0;
+-}
+-
+-static void tas_component_remove(struct snd_soc_component *codec)
+-{
+-	struct tas2783_prv *tas_dev =
+-			snd_soc_component_get_drvdata(codec);
+-	tas_dev->component = NULL;
+-}
+-
+ static const struct snd_soc_component_driver soc_codec_driver_tasdevice = {
+-	.probe = tas_component_probe,
+-	.remove = tas_component_remove,
+ 	.controls = tas2783_snd_controls,
+ 	.num_controls = ARRAY_SIZE(tas2783_snd_controls),
+ 	.dapm_widgets = tas_dapm_widgets,
+@@ -1122,7 +1072,6 @@ static s32 tas_init(struct tas2783_prv *tas_dev)
+ {
+ 	s32 ret;
+ 
+-	dev_set_drvdata(tas_dev->dev, tas_dev);
+ 	ret = devm_snd_soc_register_component(tas_dev->dev,
+ 					      &soc_codec_driver_tasdevice,
+ 					      tas_dai_driver,
+@@ -1388,6 +1337,55 @@ static int tas_port_prep(struct sdw_slave *slave, struct sdw_prepare_ch *prep_ch
+ 	return 0;
+ }
+ 
++static int tas_read_prop(struct sdw_slave *slave)
++{
++	struct sdw_slave_prop *prop = &slave->prop;
++	struct sdw_dpn_prop *sink, *source;
++	struct device *dev = &slave->dev;
++	int ret;
++
++	ret = sdw_slave_read_prop(slave);
++	if (ret)
++		return ret;
++
++	/* Some firmware does not describe the feedback port. */
++	if (prop->sink_ports != BIT(1)) {
++		sink = devm_kzalloc(dev, sizeof(*sink), GFP_KERNEL);
++		if (!sink)
++			return -ENOMEM;
++		devm_kfree(dev, prop->sink_dpn_prop);
++		prop->sink_dpn_prop = sink;
++	}
++	if (prop->source_ports != BIT(2)) {
++		source = devm_kzalloc(dev, sizeof(*source), GFP_KERNEL);
++		if (!source)
++			return -ENOMEM;
++		devm_kfree(dev, prop->src_dpn_prop);
++		prop->src_dpn_prop = source;
++	}
++
++	prop->sink_ports = BIT(1);
++	sink = prop->sink_dpn_prop;
++	sink->num = 1;
++	sink->type = SDW_DPN_FULL;
++	sink->simple_ch_prep_sm = true;
++	sink->ch_prep_timeout = 10;
++
++	prop->source_ports = BIT(2);
++	source = prop->src_dpn_prop;
++	source->num = 2;
++	source->type = SDW_DPN_FULL;
++	source->simple_ch_prep_sm = true;
++	source->ch_prep_timeout = 10;
++
++	prop->scp_int1_mask = SDW_SCP_INT1_BUS_CLASH | SDW_SCP_INT1_PARITY;
++	prop->quirks = SDW_SLAVE_QUIRKS_INVALID_INITIAL_PARITY;
++	prop->paging_support = true;
++	prop->clk_stop_timeout = 20;
++
++	return 0;
++}
++
+ static const struct sdw_slave_ops tas_sdw_ops = {
+ 	.update_status	= tas_update_status,
+ 	.port_prep = tas_port_prep,
+@@ -1398,16 +1396,77 @@ static void tas_remove(struct tas2783_prv *tas_dev)
+ 	snd_soc_unregister_component(tas_dev->dev);
+ }
+ 
++static void tas_put_fwnode(void *node)
++{
++	fwnode_handle_put(node);
++}
++
++static int tas_sa_func_data_init(struct tas2783_prv *tas_dev)
++{
++	struct sdw_slave *peripheral = tas_dev->sdw_peripheral;
++	struct device *dev = tas_dev->dev;
++	struct sdca_function_desc *desc = NULL;
++	struct sdca_function_data *function_data;
++	struct fwnode_handle *af01_node;
++	int i, ret;
++
++	for (i = 0; i < peripheral->sdca_data.num_functions; i++) {
++		if (peripheral->sdca_data.function[i].type ==
++		    SDCA_FUNCTION_TYPE_SMART_AMP) {
++			desc = &peripheral->sdca_data.function[i];
++			break;
++		}
++	}
++
++	if (!desc) {
++		/* Older firmware exposes the init table under a bare AF01 node. */
++		af01_node = device_get_named_child_node(dev, "AF01");
++		if (!af01_node)
++			return 0;
++
++		if (!fwnode_property_present(af01_node,
++					     "mipi-sdca-function-initialization-table")) {
++			fwnode_handle_put(af01_node);
++			dev_warn(dev, "AF01 has no init table, using defaults\n");
++			return 0;
++		}
++
++		ret = devm_add_action_or_reset(dev, tas_put_fwnode, af01_node);
++		if (ret)
++			return ret;
++
++		desc = devm_kzalloc(dev, sizeof(*desc), GFP_KERNEL);
++		if (!desc)
++			return -ENOMEM;
++		desc->node = af01_node;
++		desc->adr = FUNC_NUM_SMART_AMP;
++		desc->type = SDCA_FUNCTION_TYPE_SMART_AMP;
++		desc->name = SDCA_FUNCTION_TYPE_SMART_AMP_NAME;
++	}
++
++	function_data = devm_kzalloc(dev, sizeof(*function_data), GFP_KERNEL);
++	if (!function_data)
++		return -ENOMEM;
++
++	function_data->desc = desc;
++	ret = sdca_parse_function(dev, function_data);
++	if (ret)
++		dev_warn(dev, "Smart Amp function parse failed: %d, using defaults\n", ret);
++	else
++		tas_dev->sa_func_data = function_data;
++
++	return 0;
++}
++
+ static s32 tas_sdw_probe(struct sdw_slave *peripheral,
+ 			 const struct sdw_device_id *id)
+ {
+ 	struct regmap *regmap;
+ 	struct device *dev = &peripheral->dev;
+ 	struct tas2783_prv *tas_dev;
+-	struct sdca_function_data *function_data = NULL;
+-	int ret, i;
++	int ret;
+ 
+-	ret = sdw_slave_read_prop(peripheral);
++	ret = tas_read_prop(peripheral);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret,
+ 				     "slave property read failed");
+@@ -1417,41 +1476,12 @@ static s32 tas_sdw_probe(struct sdw_slave *peripheral,
+ 		return dev_err_probe(dev, -ENOMEM,
+ 				     "Failed devm_kzalloc");
+ 
+-	i = -1;
+-	/* check if we have any SDCA function data available */
+-	if (peripheral->sdca_data.num_functions > 0) {
+-		dev_dbg(dev, "SDCA functions found: %d", peripheral->sdca_data.num_functions);
+-
+-		/* Look for Smart Amp function type */
+-		for (i = 0; i < peripheral->sdca_data.num_functions; i++) {
+-			if (peripheral->sdca_data.function[i].type ==
+-			    SDCA_FUNCTION_TYPE_SMART_AMP) {
+-				dev_info(dev, "Found Smart Amp function at index %d", i);
+-				break;
+-			}
+-		}
+-	}
+-
+-	if (i >= 0 && i < peripheral->sdca_data.num_functions) {
+-		/* Allocate memory for function data */
+-		function_data = devm_kzalloc(dev, sizeof(*function_data),
+-					     GFP_KERNEL);
+-		if (!function_data)
+-			return dev_err_probe(dev, -ENOMEM,
+-					     "failed to parse sdca functions");
+-
+-		function_data->desc = &peripheral->sdca_data.function[i];
+-
+-		/* Parse the function */
+-		ret = sdca_parse_function(dev, function_data);
+-		if (!ret)
+-			tas_dev->sa_func_data = function_data;
+-		else
+-			dev_warn(dev, "smartamp function parse failed:err%d, using defaults", ret);
+-	}
+-
+ 	tas_dev->dev = dev;
+ 	tas_dev->sdw_peripheral = peripheral;
++	ret = tas_sa_func_data_init(tas_dev);
++	if (ret)
++		return ret;
++
+ 	tas_dev->hw_init = false;
+ 	mutex_init(&tas_dev->calib_lock);
+ 	mutex_init(&tas_dev->pde_lock);
+diff --git a/sound/soc/codecs/tas2783.h b/sound/soc/codecs/tas2783.h
+index d5996c73526c5e97b908e1294548fb61f239447f..80f21bf4eb5faebdaec7991231f59847a0f32beb 100644
+--- a/sound/soc/codecs/tas2783.h
++++ b/sound/soc/codecs/tas2783.h
+@@ -34,6 +34,9 @@
+ #define TAS2783_AMP_LEVEL	TASDEV_REG_SDW(0x0, 0x00, 0x03)
+ #define TAS2783_AMP_LEVEL_MASK	GENMASK(5, 1)
+ 
++#define TAS2783_VSNS_CONF	TASDEV_REG_SDW(0x0, 0x00, 0x0E)
++#define TAS2783_ISNS_CONF	TASDEV_REG_SDW(0x0, 0x00, 0x0F)
++
+ #define PRAM_ADDR_START		TASDEV_REG_SDW(0x8c, 0x01, 0x8)
+ #define PRAM_ADDR_END		TASDEV_REG_SDW(0x8c, 0xff, 0x7f)
+ #define YRAM_ADDR_START		TASDEV_REG_SDW(0x00, 0x02, 0x8)
+diff --git a/sound/soc/sdw_utils/soc_sdw_ti_amp.c b/sound/soc/sdw_utils/soc_sdw_ti_amp.c
+index d0ae5d7efe8f71fe67d05587de1b0d493eecbdd5..be3d6dc68ac1fc07754a27d7648d4a81866a6f36 100644
+--- a/sound/soc/sdw_utils/soc_sdw_ti_amp.c
++++ b/sound/soc/sdw_utils/soc_sdw_ti_amp.c
+@@ -14,40 +14,15 @@
+ #include <sound/soc.h>
+ #include <sound/soc_sdw_utils.h>
+ 
+-#define TIAMP_SPK_VOLUME_0DB		200
+ #define TAC5XX2_WIDGET_NAME_MAX		32
+ 
+-int asoc_sdw_ti_amp_initial_settings(struct snd_soc_card *card,
+-				     const char *name_prefix)
+-{
+-	char *volume_ctl_name;
+-	int ret;
+-
+-	volume_ctl_name = kasprintf(GFP_KERNEL, "%s Speaker Volume",
+-				    name_prefix);
+-	if (!volume_ctl_name)
+-		return -ENOMEM;
+-
+-	ret = snd_soc_limit_volume(card, volume_ctl_name,
+-				   TIAMP_SPK_VOLUME_0DB);
+-	if (ret)
+-		dev_err(card->dev,
+-			"%s update failed %d\n",
+-			volume_ctl_name, ret);
+-
+-	kfree(volume_ctl_name);
+-	return 0;
+-}
+-EXPORT_SYMBOL_NS(asoc_sdw_ti_amp_initial_settings, "SND_SOC_SDW_UTILS");
+-
+ int asoc_sdw_ti_spk_rtd_init(struct snd_soc_pcm_runtime *rtd,
+ 			     struct snd_soc_dai *dai)
+ {
+ 	struct snd_soc_card *card = rtd->card;
+ 	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(card);
+ 	char widget_name[16];
+-	char speaker[16];
+-	struct snd_soc_dapm_route route = {speaker, NULL, widget_name};
++	struct snd_soc_dapm_route route = {"Speaker", NULL, widget_name};
+ 	struct snd_soc_dai *codec_dai;
+ 	const char *prefix;
+ 	int i, ret = 0;
+@@ -57,30 +32,11 @@ int asoc_sdw_ti_spk_rtd_init(struct snd_soc_pcm_runtime *rtd,
+ 			continue;
+ 
+ 		prefix = codec_dai->component->name_prefix;
+-		if (!strncmp(prefix, "tas2783-1", strlen("tas2783-1"))) {
+-			strscpy(speaker, "Left Spk", sizeof(speaker));
+-		} else if (!strncmp(prefix, "tas2783-2", strlen("tas2783-2"))) {
+-			strscpy(speaker, "Right Spk", sizeof(speaker));
+-		} else if (!strncmp(prefix, "tas2783-3", strlen("tas2783-3"))) {
+-			strscpy(speaker, "Left Spk2", sizeof(speaker));
+-		} else if (!strncmp(prefix, "tas2783-4", strlen("tas2783-4"))) {
+-			strscpy(speaker, "Right Spk2", sizeof(speaker));
+-		} else {
+-			ret = -EINVAL;
+-			dev_err(card->dev, "unhandled prefix %s", prefix);
+-			break;
+-		}
+-
+ 		snprintf(widget_name, sizeof(widget_name), "%s SPK", prefix);
+-		ret = asoc_sdw_ti_amp_initial_settings(card, prefix);
+-		if (ret)
+-			return ret;
+-
+ 		ret = snd_soc_dapm_add_routes(dapm, &route, 1);
+ 		if (ret)
+ 			return ret;
+ 	}
+-
+ 	return ret;
+ }
+ EXPORT_SYMBOL_NS(asoc_sdw_ti_spk_rtd_init, "SND_SOC_SDW_UTILS");
+diff --git a/sound/soc/sdw_utils/soc_sdw_utils.c b/sound/soc/sdw_utils/soc_sdw_utils.c
+index eda7c567f71edebc8c51542103762e950863c935..93c263ef47f3fdbc11929d919d24d7c75c0d946c 100644
+--- a/sound/soc/sdw_utils/soc_sdw_utils.c
++++ b/sound/soc/sdw_utils/soc_sdw_utils.c
+@@ -40,25 +40,11 @@ static const struct snd_soc_dapm_widget lr_spk_widgets[] = {
+ 	SND_SOC_DAPM_SPK("Right Spk", NULL),
+ };
+ 
+-static const struct snd_soc_dapm_widget lr_4spk_widgets[] = {
+-	SND_SOC_DAPM_SPK("Left Spk", NULL),
+-	SND_SOC_DAPM_SPK("Right Spk", NULL),
+-	SND_SOC_DAPM_SPK("Left Spk2", NULL),
+-	SND_SOC_DAPM_SPK("Right Spk2", NULL),
+-};
+-
+ static const struct snd_kcontrol_new lr_spk_controls[] = {
+ 	SOC_DAPM_PIN_SWITCH("Left Spk"),
+ 	SOC_DAPM_PIN_SWITCH("Right Spk"),
+ };
+ 
+-static const struct snd_kcontrol_new lr_4spk_controls[] = {
+-	SOC_DAPM_PIN_SWITCH("Left Spk"),
+-	SOC_DAPM_PIN_SWITCH("Right Spk"),
+-	SOC_DAPM_PIN_SWITCH("Left Spk2"),
+-	SOC_DAPM_PIN_SWITCH("Right Spk2"),
+-};
+-
+ static const struct snd_soc_dapm_widget rt700_widgets[] = {
+ 	SND_SOC_DAPM_HP("Headphones", NULL),
+ 	SND_SOC_DAPM_MIC("AMIC", NULL),
+@@ -248,10 +234,10 @@ struct asoc_sdw_codec_info codec_info_list[] = {
+ 				.dailink = {SOC_SDW_AMP_OUT_DAI_ID, SOC_SDW_AMP_IN_DAI_ID},
+ 				.init = asoc_sdw_ti_amp_init,
+ 				.rtd_init = asoc_sdw_ti_spk_rtd_init,
+-				.controls = lr_4spk_controls,
+-				.num_controls = ARRAY_SIZE(lr_4spk_controls),
+-				.widgets = lr_4spk_widgets,
+-				.num_widgets = ARRAY_SIZE(lr_4spk_widgets),
++				.controls = generic_spk_controls,
++				.num_controls = ARRAY_SIZE(generic_spk_controls),
++				.widgets = generic_spk_widgets,
++				.num_widgets = ARRAY_SIZE(generic_spk_widgets),
+ 			},
+ 		},
+ 		.dai_num = 1,

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Build in user-owned scratch space; never installs anything.
+set -euo pipefail
+cd -- "$(dirname -- "$(realpath -- "$0")")"
+root=$PWD
+if [[ $# != 2 || ! $1 =~ ^7\.3\.(0|[1-9][0-9]*)$ || ! $2 =~ ^[1-9][0-9]*$ ]]; then
+    printf 'Usage: %s 7.3.PATCH RELEASE\n' "$0" >&2
+    exit 2
+fi
+
+export PX13_VERSION=$1 PX13_RELEASE=$2
+tag="cachyos-$1-$2"
+archive="$tag.tar.gz"
+work="$root/.build/work/$1-$2"
+cache="$root/.build/sources"
+artifacts="$root/artifacts"
+artifact="linux-cachyos-px13-local-$1-$2-x86_64.pkg.tar.zst"
+mkdir -p -- "$work" "$cache" "$artifacts"
+exec 9>"$root/.build/build.lock"
+flock -x 9
+
+if [[ $tag == cachyos-7.3.8-1 ]]; then
+    # Published digest of the initial, reviewed version.
+    digest=4e144ec0e94322a50a2fb8d68febef8dd3c940eee5ee2250e2e4f83bcfcf138d
+else
+    digest=$(curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 \
+        "https://api.github.com/repos/CachyOS/linux/releases/tags/$tag" |
+        jq -er --arg name "$archive" --arg tag "$tag" '
+            select(.tag_name == $tag and (.draft | not) and (.prerelease | not)) |
+            .assets[] | select(.name == $name) | .digest | sub("^sha256:"; "")
+        ')
+fi
+[[ $digest =~ ^[a-f0-9]{64}$ ]]
+export PX13_SOURCE_SHA256=$digest
+
+input_id=$(printf '%s\n' "$digest"; sha256sum PKGBUILD px13.patch build-package)
+if [[ -f $artifacts/$artifact && -f $work/packaged.inputs &&
+    $(<"$work/packaged.inputs") == "$input_id" ]]; then
+    printf 'Already built: %s\n' "$artifacts/$artifact"
+    exit 0
+fi
+
+# Copy the reviewed inputs into an isolated makepkg directory. makepkg
+# checks the archive digest and PGP signature and hashes the local inputs.
+cp -- PKGBUILD px13.patch "$work/"
+cd -- "$work"
+export SRCDEST=$cache BUILDDIR=$work PKGDEST=$work SRCPKGDEST=$work
+if [[ -f prepared.inputs && $(<prepared.inputs) == "$input_id" &&
+    -f src/$tag/version ]]; then
+    # Resume partially compiled objects only with the same verified inputs.
+    makepkg --verifysource
+else
+    makepkg --cleanbuild --nobuild
+    printf '%s\n' "$input_id" > prepared.inputs
+fi
+nice -n 5 makepkg --noextract --force
+[[ -s $artifact ]]
+mv -f -- "$artifact" "$artifacts/$artifact"
+printf '%s\n' "$input_id" > packaged.inputs
+printf 'Built and staged: %s\n' "$artifacts/$artifact"
