@@ -80,9 +80,13 @@ def test_boot(menu, watchdog_user):
             target = fixture / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ESP / path, target)
-            target.chmod(0o644)
         theme = Path("EFI/refind/themes/killign-rEFInd")
         shutil.copytree(ESP / theme, fixture / theme, copy_function=shutil.copyfile)
+        # FAT inherits the host's root-only mount mask; do not carry that
+        # mask into the scratch copy read by the unprivileged QEMU test.
+        fixture.chmod(0o755)
+        for path in fixture.rglob("*"):
+            path.chmod(0o755 if path.is_dir() else 0o644)
         override = work / "linux-px13.conf"
         override.write_text(menu)
         override.chmod(0o644)
