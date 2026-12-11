@@ -19,6 +19,56 @@ mkdir -p -- "$work" "$cache" "$artifacts"
 exec 9>"$root/.build/build.lock"
 flock -x 9
 
+# The CachyOS PX13 kernel is the build whose compile cache is worth keeping.
+# linux-zen is the boot fallback and is not part of this cache. The objects for
+# one version live only long enough to finish that package; the cache that
+# speeds up the next version is ccache, stored on the builder.
+ccache_dir=$root/.build/ccache
+ccache_wrappers=$root/.build/ccache-wrappers
+
+px13_ccache_bin() {
+    local candidate
+    for candidate in \
+        "$HOME/.local/share/mise/installs/ccache/latest/ccache" \
+        "$(command -v ccache 2>/dev/null || true)"
+    do
+        if [[ -n $candidate && -x $candidate && ! -d $candidate ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+px13_cache_rsh() {
+    local cfg=$HOME/.config/co/config.yaml
+    [[ -f $cfg ]] || return 1
+    co_ssh=$(awk '$1 == "ssh:" { print $2; exit }' "$cfg")
+    co_container=$(awk '$1 == "container:" { print $2; exit }' "$cfg")
+    [[ $co_ssh =~ ^[A-Za-z0-9_.:@-]+$ ]] || return 1
+    [[ $co_container =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+    remote_ccache=/var/cache/co/ccache-px13
+    rsh=$root/.build/rsync-rsh
+    printf '%s\n' '#!/bin/sh' 'shift' \
+        "exec ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 $(printf '%q' "$co_ssh") docker exec -i $(printf '%q' "$co_container") \"\$@\"" \
+        >"$rsh"
+    chmod 755 "$rsh"
+}
+
+# pull or push. A failed sync leaves the local tree alone.
+px13_cache_sync() {
+    local direction=$1
+    px13_cache_rsh || return 1
+    ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 \
+        "$co_ssh" "docker exec $(printf '%q' "$co_container") mkdir -p -- $(printf '%q' "$remote_ccache")"
+    mkdir -p -- "$ccache_dir"
+    if [[ $direction == pull ]]; then
+        rsync -a --partial --info=stats1 -e "$rsh" "cache:${remote_ccache}/" "$ccache_dir/"
+    else
+        rsync -a --partial --delete --info=stats1 -e "$rsh" "$ccache_dir/" "cache:${remote_ccache}/"
+    fi
+}
+
 if [[ $tag == cachyos-7.3.8-1 ]]; then
     # Published digest of the initial, reviewed version.
     digest=4e144ec0e94322a50a2fb8d68febef8dd3c940eee5ee2250e2e4f83bcfcf138d
@@ -53,8 +103,35 @@ else
     makepkg --cleanbuild --nobuild
     printf '%s\n' "$input_id" > prepared.inputs
 fi
+use_ccache=0
+if ccache_bin=$(px13_ccache_bin); then
+    mkdir -p -- "$ccache_wrappers" "$ccache_dir"
+    ln -sfn -- "$ccache_bin" "$ccache_wrappers/clang"
+    ln -sfn -- "$ccache_bin" "$ccache_wrappers/clang++"
+    ln -sfn -- "$ccache_bin" "$ccache_wrappers/cc"
+    if ! px13_cache_sync pull; then
+        printf 'PX13: builder cache unavailable; this build keeps its own ccache\n' >&2
+    fi
+    export CCACHE_DIR=$ccache_dir CCACHE_MAXSIZE=60G CCACHE_COMPRESS=1 \
+        CCACHE_NOHASHDIR=1 CCACHE_SLOPPINESS=time_macros,file_stat_matches
+    export PATH="$ccache_wrappers:$PATH"
+    use_ccache=1
+else
+    printf 'PX13: ccache is not installed; the object tree will stay after this build\n' >&2
+fi
 nice -n 5 makepkg --noextract --force
 [[ -s $artifact ]]
 mv -f -- "$artifact" "$artifacts/$artifact"
 printf '%s\n' "$input_id" > packaged.inputs
+# A finished version does not need its object tree once ccache is on the builder.
+# The next version is a clean build; ccache is what makes that compile shorter.
+# If the upload fails, the objects stay here. They are the CachyOS cache, not Zen.
+if [[ $use_ccache == 1 ]] &&
+    find "$ccache_dir" -type f ! -name 'ccache.conf' -print -quit | grep -q . &&
+    px13_cache_sync push
+then
+    rm -rf -- "src/$tag" pkg "$ccache_dir"
+else
+    printf 'PX13: kept the local object tree. The builder does not have this CachyOS cache yet.\n' >&2
+fi
 printf 'Built and staged: %s\n' "$artifacts/$artifact"
